@@ -11,6 +11,16 @@ const createTeacherAssignment = asyncHandler(async (req, res) => {
     .json(new ApiResponse(201, "Teacher assigned successfully.", assignment));
 });
 
+const bulkAssignTeacher = asyncHandler(async (req, res) => {
+  const report = await teacherAssignmentService.bulkAssignTeacher(req.body);
+  const message = report.dryRun
+    ? "Preview ready."
+    : `${report.counts.created} assigned, ${report.counts.reassigned} reassigned.`;
+  return res
+    .status(report.dryRun ? 200 : 201)
+    .json(new ApiResponse(report.dryRun ? 200 : 201, message, report));
+});
+
 const getTeacherAssignments = asyncHandler(async (req, res) => {
   const assignments = await teacherAssignmentService.getTeacherAssignments(req.query);
   return res
@@ -74,6 +84,7 @@ const getAssignmentStudents = asyncHandler(async (req, res) => {
 
 export default {
   createTeacherAssignment,
+  bulkAssignTeacher,
   getTeacherAssignments,
   getTeacherAssignment,
   updateTeacherAssignment,

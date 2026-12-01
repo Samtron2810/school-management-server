@@ -12,6 +12,8 @@ const errorHandler = (err, req, res, next) => {
     success: false,
     statusCode,
     message: err.message || "Internal Server Error",
+    // Machine-readable code (e.g. EBADCSRFTOKEN) so the client can recover.
+    ...(statusCode < 500 && typeof err.code === "string" ? { code: err.code } : {}),
     stack: process.env.NODE_ENV === "production" ? null : err.stack,
   });
 };

@@ -9,6 +9,8 @@ import ApiError from "../utils/ApiError.js";
 import findDocumentOrFail from "../utils/findDocumentOrFail.js";
 import { getCurrentAcademicContext } from "../utils/academicContext.js";
 import { getClassRoster } from "../utils/classRoster.js";
+import withTransaction from "../utils/withTransaction.js";
+import { formatFullName } from "../utils/nameSort.js";
 
 const createTeacherAssignment = async (data) => {
   const { session, term } = await getCurrentAcademicContext();
@@ -201,6 +203,165 @@ const deleteTeacherAssignment = async (assignmentId) => {
   await assignment.deleteOne();
 };
 
+// ── Bulk: one teacher → many classes × subjects ─────────────────────────────
+
+const BULK_PAIR_LIMIT = 500;
+
+const classLabelOf = (schoolClass) =>
+  [schoolClass?.className, schoolClass?.arm].filter(Boolean).join(" ");
+
+// POST /teacher-assignments/bulk
+// body: { teacher, classes: [id], subjects: [id], replace?, dryRun? }
+// Every class × subject pair the class actually offers becomes an assignment
+// for the current term. Pairs already held by another teacher are skipped,
+// or moved to this teacher when `replace` is true. `dryRun` returns the same
+// report without saving, for the preview.
+const bulkAssignTeacher = async (data) => {
+  const replace = data.replace === true;
+  const dryRun = data.dryRun === true;
+  const classIds = [...new Set(data.classes.map(String))];
+  const subjectIds = [...new Set(data.subjects.map(String))];
+
+  if (classIds.length * subjectIds.length > BULK_PAIR_LIMIT) {
+    throw new ApiError(
+      400,
+      `Too many combinations at once (max ${BULK_PAIR_LIMIT}). Pick fewer classes or subjects.`,
+    );
+  }
+
+  const { session, term } = await getCurrentAcademicContext();
+
+  const teacher = await Teacher.findById(data.teacher).populate(
+    "user",
+    "firstName lastName otherName",
+  );
+  if (!teacher) throw new ApiError(404, "Teacher not found.");
+  if (teacher.isActive === false) {
+    throw new ApiError(400, "This teacher is inactive.");
+  }
+
+  const [classes, subjects, classSubjects, existing] = await Promise.all([
+    SchoolClass.find({ _id: { $in: classIds } })
+      .sort({ level: 1, className: 1, arm: 1 })
+      .lean(),
+    Subject.find({ _id: { $in: subjectIds } }).sort({ name: 1 }).lean(),
+    ClassSubject.find({
+      schoolClass: { $in: classIds },
+      subject: { $in: subjectIds },
+    }).lean(),
+    TeacherAssignment.find({
+      schoolClass: { $in: classIds },
+      subject: { $in: subjectIds },
+      session: session._id,
+      term: term._id,
+    }).populate({
+      path: "teacher",
+      populate: { path: "user", select: "firstName lastName otherName" },
+    }),
+  ]);
+
+  if (classes.length !== classIds.length) {
+    throw new ApiError(404, "One or more classes were not found.");
+  }
+  if (subjects.length !== subjectIds.length) {
+    throw new ApiError(404, "One or more subjects were not found.");
+  }
+
+  const pairKey = (classId, subjectId) => `${classId}:${subjectId}`;
+  const offered = new Set(
+    classSubjects.map((cs) => pairKey(cs.schoolClass, cs.subject)),
+  );
+  const existingByPair = new Map(
+    existing.map((a) => [pairKey(a.schoolClass, a.subject), a]),
+  );
+
+  const report = {
+    teacher: { _id: teacher._id, name: formatFullName(teacher.user) },
+    session: { _id: session._id, name: session.name },
+    term: { _id: term._id, name: term.name },
+    dryRun,
+    created: [],
+    reassigned: [],
+    skipped: [],
+    notOffered: [],
+  };
+  const toCreate = [];
+  const toReassign = [];
+
+  for (const schoolClass of classes) {
+    for (const subject of subjects) {
+      const key = pairKey(schoolClass._id, subject._id);
+      const row = {
+        schoolClass: { _id: schoolClass._id, name: classLabelOf(schoolClass) },
+        subject: { _id: subject._id, name: subject.name, code: subject.code },
+      };
+
+      if (!offered.has(key)) {
+        report.notOffered.push(row);
+        continue;
+      }
+
+      const current = existingByPair.get(key);
+      if (!current) {
+        report.created.push(row);
+        toCreate.push({
+          teacher: teacher._id,
+          subject: subject._id,
+          schoolClass: schoolClass._id,
+          session: session._id,
+          term: term._id,
+        });
+        continue;
+      }
+
+      const currentName =
+        formatFullName(current.teacher?.user) || "another teacher";
+
+      if (String(current.teacher?._id ?? current.teacher) === String(teacher._id)) {
+        report.skipped.push({ ...row, reason: "Already assigned to this teacher" });
+      } else if (replace) {
+        report.reassigned.push({ ...row, previousTeacher: currentName });
+        toReassign.push(current._id);
+      } else {
+        report.skipped.push({ ...row, reason: `Already assigned to ${currentName}` });
+      }
+    }
+  }
+
+  if (!dryRun && (toCreate.length || toReassign.length)) {
+    // All-or-nothing; the unique index catches a slot taken mid-request.
+    await withTransaction(async (txn) => {
+      if (toCreate.length) {
+        await TeacherAssignment.insertMany(toCreate, { session: txn });
+      }
+      if (toReassign.length) {
+        await TeacherAssignment.updateMany(
+          { _id: { $in: toReassign } },
+          { $set: { teacher: teacher._id, isActive: true } },
+          { session: txn },
+        );
+      }
+    }).catch((error) => {
+      if (error?.code === 11000) {
+        throw new ApiError(
+          409,
+          "Some of these slots were just assigned by someone else. Preview again and retry.",
+        );
+      }
+      throw error;
+    });
+  }
+
+  report.counts = {
+    created: report.created.length,
+    reassigned: report.reassigned.length,
+    skipped: report.skipped.length,
+    notOffered: report.notOffered.length,
+  };
+
+  return report;
+};
+
 // Teacher-scoped: the signed-in teacher's own assignments.
 const getMyTeacherAssignments = async (user) => {
   const teacher = await Teacher.findOne({ user: user._id });
@@ -260,6 +421,7 @@ const getAssignmentStudents = async (assignmentId, user) => {
 
 export default {
   createTeacherAssignment,
+  bulkAssignTeacher,
   getTeacherAssignments,
   getTeacherAssignment,
   updateTeacherAssignment,

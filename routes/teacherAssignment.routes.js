@@ -4,6 +4,7 @@ import { protect, authorize } from "../middlewares/auth.middleware.js";
 import validate from "../middlewares/validation.middleware.js";
 import {
   createTeacherAssignmentValidator,
+  bulkAssignTeacherValidator,
   updateTeacherAssignmentValidator,
 } from "../validators/teacherAssignment.validator.js";
 
@@ -16,6 +17,16 @@ router.post(
   createTeacherAssignmentValidator,
   validate,
   teacherAssignmentController.createTeacherAssignment,
+);
+
+// One teacher → many classes × subjects (current term). Supports dryRun.
+router.post(
+  "/bulk",
+  protect,
+  authorize("admin"),
+  bulkAssignTeacherValidator,
+  validate,
+  teacherAssignmentController.bulkAssignTeacher,
 );
 
 router.get(

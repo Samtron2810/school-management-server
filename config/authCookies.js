@@ -30,11 +30,12 @@ export const getRefreshTokenCookieOptions = () => ({
   maxAge: parseDuration(env.REFRESH_TOKEN_EXPIRES_IN) ?? 7 * 24 * 60 * 60 * 1000,
 });
 
+// Must live as long as the refresh token it is bound to. Without maxAge it
+// was a browser-session cookie: closing the browser dropped it while the
+// refresh cookie and stored token survived, so every save after reopening
+// failed with "Invalid CSRF token."
 export const getCsrfCookieOptions = () => ({
-  httpOnly: true,
-  secure: env.NODE_ENV === "production",
-  sameSite: env.NODE_ENV === "production" ? "none" : "lax",
-  path: "/",
+  ...getRefreshTokenCookieOptions(),
 });
 
 export const getClearCookieOptions = () => ({

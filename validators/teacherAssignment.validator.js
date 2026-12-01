@@ -8,6 +8,23 @@ export const createTeacherAssignmentValidator = [
   body("schoolClass").notEmpty().withMessage("Class is required"),
 ];
 
+export const bulkAssignTeacherValidator = [
+  body("teacher").isMongoId().withMessage("Teacher is required"),
+
+  body("classes")
+    .isArray({ min: 1 })
+    .withMessage("Pick at least one class"),
+  body("classes.*").isMongoId().withMessage("Invalid class ID"),
+
+  body("subjects")
+    .isArray({ min: 1 })
+    .withMessage("Pick at least one subject"),
+  body("subjects.*").isMongoId().withMessage("Invalid subject ID"),
+
+  body("replace").optional().isBoolean(),
+  body("dryRun").optional().isBoolean(),
+];
+
 export const updateTeacherAssignmentValidator = [
   param("id").isMongoId().withMessage("Invalid assignment ID"),
 
