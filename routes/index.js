@@ -63,6 +63,13 @@ router.use((req, res, next) => {
   if (CSRF_EXEMPT_PATHS.has(req.path)) {
     return next();
   }
+  // CSRF only works against credentials the browser attaches by itself
+  // (cookies). A Bearer header can't be added cross-site without passing
+  // CORS, and `protect` uses it ahead of any cookie, so no token is needed.
+  // This also keeps saves working where third-party cookies are blocked.
+  if (req.headers.authorization?.startsWith("Bearer ")) {
+    return next();
+  }
   csrfProtection(req, res, next);
 });
 
