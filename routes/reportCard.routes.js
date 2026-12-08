@@ -3,7 +3,10 @@ import { Router } from "express";
 import reportCardController from "../controllers/reportCard.controller.js";
 import { protect, authorize } from "../middlewares/auth.middleware.js";
 import validate from "../middlewares/validation.middleware.js";
-import { setStudentPublishStateValidator } from "../validators/reportCard.validator.js";
+import {
+  setStudentCommentValidator,
+  setStudentPublishStateValidator,
+} from "../validators/reportCard.validator.js";
 import { heavyReadLimiter } from "../middlewares/rateLimiters.js";
 
 const router = Router();
@@ -41,6 +44,26 @@ router.patch(
   setStudentPublishStateValidator,
   validate,
   reportCardController.setStudentReportCardPublishState,
+);
+
+// PUT /report-cards/:studentId/comment — override the automatic teacher's
+// comment for this student and term (empty text restores the automatic one).
+router.put(
+  "/:studentId/comment",
+  protect,
+  authorize("admin", "teacher"),
+  setStudentCommentValidator,
+  validate,
+  reportCardController.setStudentComment,
+);
+
+// PUT /report-cards/:studentId/position — set the position by hand (empty
+// restores the automatic one).
+router.put(
+  "/:studentId/position",
+  protect,
+  authorize("admin", "teacher"),
+  reportCardController.setStudentPosition,
 );
 
 // POST /report-cards/class/:schoolClassId/download — zip of a whole class

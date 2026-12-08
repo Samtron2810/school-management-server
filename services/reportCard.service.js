@@ -1,5 +1,7 @@
 import SubjectScore from "../models/SubjectScore.js";
 import ReportCardBatch from "../models/ReportCardBatch.js";
+import ReportCardComment from "../models/ReportCardComment.js";
+import ReportCardPosition from "../models/ReportCardPosition.js";
 import ClassSubject from "../models/ClassSubject.js";
 import Enrollment from "../models/Enrollment.js";
 import Student from "../models/Student.js";
@@ -15,6 +17,12 @@ import { getCurrentAcademicContext } from "../utils/academicContext.js";
 import { getClassRoster, ROSTER_STATUSES } from "../utils/classRoster.js";
 import notificationService from "./notification.service.js";
 import settingService from "./setting.service.js";
+import { parsePosition, POSITION_MAX, rankByAverage } from "../utils/classPositions.js";
+import {
+  COMMENT_MAX_LENGTH,
+  isCardComplete,
+  pickCommentBand,
+} from "../utils/reportCardComment.js";
 
 const getStudentProfile = async (userId) => {
   const student = await Student.findOne({ user: userId, isActive: true });
@@ -46,11 +54,6 @@ const resolveSessionTerm = async (query) => {
   }
 
   return { session, term };
-};
-
-const hasScoreValue = (row, key) => {
-  const value = row.scores?.get ? row.scores.get(key) : row.scores?.[key];
-  return typeof value === "number" && !Number.isNaN(value);
 };
 
 const classLabel = (schoolClass) =>
@@ -160,11 +163,11 @@ const listClassReportCards = async (query, user) => {
       // Complete = every active score column filled for every subject the
       // class offers. (Totals default to 0, so "total !== null" can never
       // tell a half-filled row from a finished one.)
-      const isComplete =
-        studentRows.length >= expectedSubjects &&
-        studentRows.every((row) =>
-          activeKeys.every((key) => hasScoreValue(row, key)),
-        );
+      const isComplete = isCardComplete(
+        studentRows,
+        expectedSubjects,
+        activeKeys,
+      );
 
       return {
         student: enrollment.student,
@@ -198,6 +201,8 @@ const assembleCard = ({
   term,
   scores,
   counts = {},
+  comment = {},
+  positionInfo = {},
 }) => {
   const present = counts.Present || 0;
   const absent = counts.Absent || 0;
@@ -228,11 +233,38 @@ const assembleCard = ({
     { A: 0, B: 0, C: 0, D: 0, E: 0, F: 0 },
   );
 
+  // Teacher's comment: a hand-written override wins; otherwise the range
+  // comment for the average, but only once every subject and score column is
+  // filled in (a half-entered average would pick a misleading comment).
+  let teacherComment = { text: "", source: null };
+  if (comment.override) {
+    teacherComment = { text: comment.override, source: "override" };
+  } else if (
+    isCardComplete(
+      scores,
+      comment.expectedSubjects ?? 0,
+      comment.activeKeys ?? [],
+    )
+  ) {
+    const band = pickCommentBand(comment.bands, averagePercentage);
+    if (band) teacherComment = { text: band.comment, source: "auto" };
+  }
+
+  // Position in class: a staff-set number wins, otherwise the automatic rank.
+  let position = { value: null, source: null };
+  if (positionInfo.override) {
+    position = { value: positionInfo.override, source: "override" };
+  } else if (positionInfo.auto) {
+    position = { value: positionInfo.auto, source: "auto" };
+  }
+
   return {
     student,
     enrollment,
     session,
     term,
+    teacherComment,
+    position,
     summary: {
       subjectCount: scores.length,
       totalScore,
@@ -268,10 +300,75 @@ const findStudentEnrollment = async (studentId, sessionId, termId) => {
   );
 };
 
+const activeScoreKeys = (settings) =>
+  (settings?.scoreComponents || [])
+    .filter((component) => component.isActive)
+    .map((component) => component.key);
+
+const countActiveSubjects = (schoolClassId) =>
+  schoolClassId
+    ? ClassSubject.countDocuments({ schoolClass: schoolClassId, isActive: true })
+    : 0;
+
+// Automatic positions for a class: Map(studentId -> position), ranking the
+// students whose results are complete (every subject, every active column) by
+// average percentage. Incomplete students are left out, so a half-entered
+// result can't take a place it hasn't earned.
+const computeClassPositions = async (schoolClassId, sessionId, termId, settings) => {
+  if (!schoolClassId) return new Map();
+
+  const [roster, classSubjectIds, expectedSubjects] = await Promise.all([
+    getClassRoster(schoolClassId, sessionId),
+    ClassSubject.distinct("_id", { schoolClass: schoolClassId }),
+    countActiveSubjects(schoolClassId),
+  ]);
+  if (roster.length === 0) return new Map();
+
+  const rows = await SubjectScore.find({
+    student: { $in: roster.map((enrollment) => enrollment.student) },
+    term: termId,
+    classSubject: { $in: classSubjectIds },
+    isActive: true,
+  })
+    .select("student scores total totalMaxMarks")
+    .lean();
+
+  const byStudent = new Map();
+  for (const row of rows) {
+    const key = String(row.student);
+    if (!byStudent.has(key)) byStudent.set(key, []);
+    byStudent.get(key).push(row);
+  }
+
+  const activeKeys = activeScoreKeys(settings);
+  const entries = [];
+  for (const [id, studentRows] of byStudent) {
+    if (!isCardComplete(studentRows, expectedSubjects, activeKeys)) continue;
+    const total = studentRows.reduce((sum, row) => sum + (row.total || 0), 0);
+    const max = studentRows.reduce(
+      (sum, row) => sum + (row.totalMaxMarks || 0),
+      0,
+    );
+    entries.push({
+      id,
+      average: max === 0 ? 0 : Number(((total / max) * 100).toFixed(2)),
+    });
+  }
+
+  return rankByAverage(entries);
+};
+
 // Shared builder for a single student's report card payload (used by
 // admin/teacher detail view, student self-view, and parent view).
 const buildStudentReportCard = async (student, session, term) => {
-  const [enrollment, scores, counts] = await Promise.all([
+  const [
+    enrollment,
+    scores,
+    counts,
+    settings,
+    override,
+    positionOverride,
+  ] = await Promise.all([
     findStudentEnrollment(student._id, session._id, term._id),
     SubjectScore.find({
       student: student._id,
@@ -284,7 +381,26 @@ const buildStudentReportCard = async (student, session, term) => {
       })
       .sort({ createdAt: 1 }),
     getAttendanceCounts([student._id], session._id, term._id),
+    settingService.getSettings(),
+    ReportCardComment.findOne({
+      student: student._id,
+      session: session._id,
+      term: term._id,
+    }).lean(),
+    ReportCardPosition.findOne({
+      student: student._id,
+      session: session._id,
+      term: term._id,
+    }).lean(),
   ]);
+
+  const classId = enrollment?.schoolClass?._id;
+  const positions = await computeClassPositions(
+    classId,
+    session._id,
+    term._id,
+    settings,
+  );
 
   return assembleCard({
     student,
@@ -293,6 +409,16 @@ const buildStudentReportCard = async (student, session, term) => {
     term,
     scores,
     counts: counts.get(String(student._id)),
+    comment: {
+      override: override?.comment || "",
+      bands: settings.commentBands,
+      activeKeys: activeScoreKeys(settings),
+      expectedSubjects: await countActiveSubjects(classId),
+    },
+    positionInfo: {
+      override: positionOverride?.position ?? null,
+      auto: positions.get(String(student._id)) ?? null,
+    },
   });
 };
 
@@ -330,17 +456,51 @@ const loadClassReportCards = async (
     schoolClass: schoolClass._id,
   });
 
-  const [scoreRows, counts] = await Promise.all([
-    SubjectScore.find({
-      student: { $in: ids },
-      term: term._id,
-      classSubject: { $in: classSubjectIds },
-      isActive: true,
-    })
-      .populate({ path: "classSubject", populate: { path: "subject" } })
-      .sort({ createdAt: 1 }),
-    getAttendanceCounts(ids, session._id, term._id),
-  ]);
+  const [
+    scoreRows,
+    counts,
+    settings,
+    overrides,
+    expectedSubjects,
+    positionOverrides,
+  ] = await Promise.all([
+      SubjectScore.find({
+        student: { $in: ids },
+        term: term._id,
+        classSubject: { $in: classSubjectIds },
+        isActive: true,
+      })
+        .populate({ path: "classSubject", populate: { path: "subject" } })
+        .sort({ createdAt: 1 }),
+      getAttendanceCounts(ids, session._id, term._id),
+      settingService.getSettings(),
+      ReportCardComment.find({
+        student: { $in: ids },
+        session: session._id,
+        term: term._id,
+      }).lean(),
+      countActiveSubjects(schoolClass._id),
+      ReportCardPosition.find({
+        student: { $in: ids },
+        session: session._id,
+        term: term._id,
+      }).lean(),
+    ]);
+
+  const positions = await computeClassPositions(
+    schoolClass._id,
+    session._id,
+    term._id,
+    settings,
+  );
+  const positionOverrideByStudent = new Map(
+    positionOverrides.map((row) => [String(row.student), row.position]),
+  );
+
+  const overrideByStudent = new Map(
+    overrides.map((row) => [String(row.student), row.comment]),
+  );
+  const activeKeys = activeScoreKeys(settings);
 
   const scoresByStudent = new Map();
   for (const row of scoreRows) {
@@ -363,6 +523,16 @@ const loadClassReportCards = async (
       term,
       scores: scoresByStudent.get(key) || [],
       counts: counts.get(key),
+      comment: {
+        override: overrideByStudent.get(key) || "",
+        bands: settings.commentBands,
+        activeKeys,
+        expectedSubjects,
+      },
+      positionInfo: {
+        override: positionOverrideByStudent.get(key) ?? null,
+        auto: positions.get(key) ?? null,
+      },
     });
   });
 };
@@ -620,7 +790,77 @@ const setStudentReportCardPublishState = async (studentId, body, user) => {
   };
 };
 
+// PUT /report-cards/:studentId/comment — staff override of the automatic
+// teacher's comment. body: { comment: string, session?, term? }. An empty
+// comment removes the override so the automatic comment applies again.
+const setStudentComment = async (studentId, body, user) => {
+  if (!["admin", "teacher"].includes(user.role)) {
+    throw new ApiError(403, "You are not authorized to edit comments.");
+  }
+
+  const student = await findDocumentOrFail(Student, studentId, "Student");
+  const { session, term } = await resolveSessionTerm(body);
+
+  const comment = String(body.comment ?? "").trim();
+  if (comment.length > COMMENT_MAX_LENGTH) {
+    throw new ApiError(
+      400,
+      `A comment cannot be longer than ${COMMENT_MAX_LENGTH} characters.`,
+    );
+  }
+
+  const key = { student: student._id, session: session._id, term: term._id };
+  if (comment) {
+    await ReportCardComment.findOneAndUpdate(
+      key,
+      { comment, updatedBy: user._id },
+      { upsert: true, setDefaultsOnInsert: true },
+    );
+  } else {
+    await ReportCardComment.deleteOne(key);
+  }
+
+  const card = await buildStudentReportCard(student, session, term);
+  return card.teacherComment;
+};
+
+// PUT /report-cards/:studentId/position — staff override of the automatic
+// position. body: { position: number | null, session?, term? }. An empty
+// position removes the override so the automatic one applies again.
+const setStudentPosition = async (studentId, body, user) => {
+  if (!["admin", "teacher"].includes(user.role)) {
+    throw new ApiError(403, "You are not authorized to edit positions.");
+  }
+
+  const student = await findDocumentOrFail(Student, studentId, "Student");
+  const { session, term } = await resolveSessionTerm(body);
+
+  const position = parsePosition(body.position);
+  if (position === undefined) {
+    throw new ApiError(
+      400,
+      `Position must be a whole number from 1 to ${POSITION_MAX}.`,
+    );
+  }
+
+  const key = { student: student._id, session: session._id, term: term._id };
+  if (position) {
+    await ReportCardPosition.findOneAndUpdate(
+      key,
+      { position, updatedBy: user._id },
+      { upsert: true, setDefaultsOnInsert: true },
+    );
+  } else {
+    await ReportCardPosition.deleteOne(key);
+  }
+
+  const card = await buildStudentReportCard(student, session, term);
+  return card.position;
+};
+
 export default {
+  setStudentPosition,
+  setStudentComment,
   resolveSessionTerm,
   listClassReportCards,
   getStudentReportCard,

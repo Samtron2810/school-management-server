@@ -237,10 +237,10 @@ const drawReportCard = async (doc, card, ctx = null) => {
   // Subject score table. Column widths sum to contentWidth.
   // "Total %" shows the percentage as a plain number, e.g. 67.
   const fixedColumnShares = {
-    subject: 0.18,
-    total: 0.13,
-    grade: 0.09,
-    remark: 0.16,
+    subject: 0.26,
+    total: 0.11,
+    grade: 0.08,
+    remark: 0.15,
   };
   const fixedShareSum = Object.values(fixedColumnShares).reduce(
     (a, b) => a + b,
@@ -279,21 +279,31 @@ const drawReportCard = async (doc, card, ctx = null) => {
     },
   ];
 
-  const columnGutter = 6;
+  const columnGutter = 12;
 
   const drawTableRow = (cells, { bold = false, fontSize = 10 } = {}) => {
-    ensureSpace(lineHeight + 4);
-    let x = pageLeft;
     doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(fontSize);
+    const cellWidth = (i) => Math.max(columns[i].width - columnGutter, 10);
+
+    // A long cell (e.g. a subject name) wraps onto extra lines, so the row
+    // must be as tall as its tallest cell or the next row prints over it.
+    const tallest = cells.reduce(
+      (max, text, i) =>
+        Math.max(max, doc.heightOfString(String(text), { width: cellWidth(i) })),
+      0,
+    );
+    const rowHeight = Math.max(lineHeight, tallest + 5);
+
+    ensureSpace(rowHeight);
+    // ensureSpace may have started a new page, which resets the font.
+    doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(fontSize);
+
+    let x = pageLeft;
     cells.forEach((text, i) => {
-      doc.text(String(text), x, y, {
-        width: Math.max(columns[i].width - columnGutter, 10),
-        ellipsis: true,
-        lineBreak: false,
-      });
+      doc.text(String(text), x, y, { width: cellWidth(i) });
       x += columns[i].width;
     });
-    y += lineHeight;
+    y += rowHeight;
   };
 
   // Rule above the header row.
@@ -363,6 +373,12 @@ const drawReportCard = async (doc, card, ctx = null) => {
     fontSize: 10,
     gapAfter: lineHeight,
   });
+  if (card.position?.value) {
+    writeLine(`Position: ${card.position.value}`, {
+      fontSize: 10,
+      gapAfter: lineHeight,
+    });
+  }
   writeLine(
     `Attendance: ${card.summary?.attendance?.present ?? 0} present, ` +
       `${card.summary?.attendance?.absent ?? 0} absent, ` +
@@ -374,15 +390,37 @@ const drawReportCard = async (doc, card, ctx = null) => {
   y += 24;
 
   // ── Teacher's Comment box ────────────────────────────────────────────────
-  ensureSpace(80);
+  // Filled with the override or automatic comment when there is one; an empty
+  // box is left for a handwritten comment after printing otherwise.
+  const commentText = card.teacherComment?.text || "";
+  const commentPadding = 6;
+  let boxHeight = 25;
+  if (commentText) {
+    doc.font("Helvetica").fontSize(10);
+    boxHeight = Math.max(
+      boxHeight,
+      doc.heightOfString(commentText, {
+        width: contentWidth - commentPadding * 2,
+      }) +
+        commentPadding * 2,
+    );
+  }
+  ensureSpace(boxHeight + 40);
   writeLine("Teacher's Comment", { fontSize: 10, bold: true, gapAfter: 8 });
-  // Empty box for handwritten comment after printing.
-  const boxHeight = 25;
   doc
     .rect(pageLeft, y, contentWidth, boxHeight)
     .strokeColor("#aaaaaa")
     .lineWidth(0.75)
     .stroke();
+  if (commentText) {
+    doc
+      .font("Helvetica")
+      .fontSize(10)
+      .fillColor("#000000")
+      .text(commentText, pageLeft + commentPadding, y + commentPadding, {
+        width: contentWidth - commentPadding * 2,
+      });
+  }
   y += boxHeight + 20;
 
   // ── Sign-off ─────────────────────────────────────────────────────────────

@@ -30,6 +30,17 @@ const gradeBandSchema = new Schema(
   { _id: false },
 );
 
+// Automatic teacher's comment on report cards: the comment of the range that
+// contains the student's average percentage (whole numbers, inclusive).
+const commentBandSchema = new Schema(
+  {
+    minScore: { type: Number, required: true, min: 0, max: 100 },
+    maxScore: { type: Number, required: true, min: 0, max: 100 },
+    comment: { type: String, required: true, trim: true, maxlength: 500 },
+  },
+  { _id: false },
+);
+
 const idFormatSchema = new Schema(
   {
     prefix: {
@@ -127,6 +138,20 @@ const schoolSettingSchema = new Schema(
         { grade: "D", minScore: 45, gradePoint: 2, remark: "Fair" },
         { grade: "E", minScore: 40, gradePoint: 1, remark: "Pass" },
         { grade: "F", minScore: 0, gradePoint: 0, remark: "Fail" },
+      ],
+    },
+
+    // Ranges of the student's average mapped to an automatic teacher's
+    // comment. May be emptied to switch automatic comments off.
+    commentBands: {
+      type: [commentBandSchema],
+      default: () => [
+        { minScore: 70, maxScore: 100, comment: "An excellent result. Keep up the outstanding work." },
+        { minScore: 60, maxScore: 69, comment: "A very good performance. Keep aiming higher." },
+        { minScore: 50, maxScore: 59, comment: "A good result, but there is room for improvement." },
+        { minScore: 45, maxScore: 49, comment: "A fair performance. More effort is needed." },
+        { minScore: 40, maxScore: 44, comment: "A pass. Put in more effort next term." },
+        { minScore: 0, maxScore: 39, comment: "A weak result. Much more effort and extra attention are needed." },
       ],
     },
 

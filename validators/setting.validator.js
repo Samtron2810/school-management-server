@@ -32,6 +32,11 @@ export const updateSettingsValidator = [
 
   body("gradeBands.*.remark").optional().trim(),
 
+  body("commentBands")
+    .optional()
+    .isArray()
+    .withMessage("Comment ranges must be a list"),
+
   body("scoreComponents")
     .optional()
     .isArray({ min: 1 })

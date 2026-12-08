@@ -1,6 +1,7 @@
 import SchoolSetting from "../models/SchoolSetting.js";
 import ApiError from "../utils/ApiError.js";
 import { cacheGet, cacheSet, cacheDel } from "../config/redis.js";
+import { validateCommentBands } from "../utils/reportCardComment.js";
 
 const CACHE_KEY = "school:settings";
 const CACHE_TTL = 300; // 5 minutes
@@ -34,6 +35,18 @@ const updateSettings = async (data) => {
       minScore: Number(band.minScore),
       gradePoint: Number(band.gradePoint ?? 0),
       remark: band.remark ?? "",
+    }));
+  }
+
+  // An empty list is allowed: it switches automatic comments off.
+  if (Array.isArray(data.commentBands)) {
+    const problem = validateCommentBands(data.commentBands);
+    if (problem) throw new ApiError(400, problem);
+
+    settings.commentBands = data.commentBands.map((band) => ({
+      minScore: Number(band.minScore),
+      maxScore: Number(band.maxScore),
+      comment: String(band.comment).trim(),
     }));
   }
 
