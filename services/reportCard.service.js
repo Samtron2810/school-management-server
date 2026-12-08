@@ -17,7 +17,7 @@ import { getCurrentAcademicContext } from "../utils/academicContext.js";
 import { getClassRoster, ROSTER_STATUSES } from "../utils/classRoster.js";
 import notificationService from "./notification.service.js";
 import settingService from "./setting.service.js";
-import { parsePosition, POSITION_MAX, rankByAverage } from "../utils/classPositions.js";
+import { capPosition, getPositionCap, parsePosition, rankByAverage } from "../utils/classPositions.js";
 import {
   COMMENT_MAX_LENGTH,
   isCardComplete,
@@ -153,6 +153,20 @@ const listClassReportCards = async (query, user) => {
     scoresByStudent.get(key).push(row);
   }
 
+  const [autoPositions, positionRows] = await Promise.all([
+    computeClassPositions(schoolClass._id, session._id, term._id, settings),
+    ReportCardPosition.find({
+      student: { $in: studentIds },
+      session: session._id,
+      term: term._id,
+    }).lean(),
+  ]);
+  const overrideByStudent = new Map(
+    positionRows.map((row) => [String(row.student), row.position]),
+  );
+
+  const positionCap = getPositionCap(settings);
+
   const students = enrollments
     .filter((enrollment) => enrollment.student)
     .map((enrollment) => {
@@ -177,6 +191,15 @@ const listClassReportCards = async (query, user) => {
         isComplete,
         isPublished: studentRows.every((row) => row.isPublished),
         anyPublished: studentRows.some((row) => row.isPublished),
+        position: (() => {
+          const id = enrollment.student._id.toString();
+          const override = overrideByStudent.get(id);
+          if (override) {
+            return { value: capPosition(override, positionCap), source: "override" };
+          }
+          const auto = autoPositions.get(id);
+          return auto ? { value: auto, source: "auto" } : { value: null, source: null };
+        })(),
       };
     })
     .filter(Boolean);
@@ -185,6 +208,7 @@ const listClassReportCards = async (query, user) => {
     schoolClass,
     session,
     term,
+    positionCap,
     batch: batch
       ? { isPublished: batch.isPublished, publishedAt: batch.publishedAt }
       : { isPublished: false, publishedAt: null },
@@ -251,11 +275,12 @@ const assembleCard = ({
   }
 
   // Position in class: a staff-set number wins, otherwise the automatic rank.
-  let position = { value: null, source: null };
+  const cap = positionInfo.cap ?? getPositionCap(null);
+  let position = { value: null, source: null, max: cap };
   if (positionInfo.override) {
-    position = { value: positionInfo.override, source: "override" };
+    position = { value: capPosition(positionInfo.override, cap), source: "override", max: cap };
   } else if (positionInfo.auto) {
-    position = { value: positionInfo.auto, source: "auto" };
+    position = { value: positionInfo.auto, source: "auto", max: cap };
   }
 
   return {
@@ -355,7 +380,7 @@ const computeClassPositions = async (schoolClassId, sessionId, termId, settings)
     });
   }
 
-  return rankByAverage(entries);
+  return rankByAverage(entries, getPositionCap(settings));
 };
 
 // Shared builder for a single student's report card payload (used by
@@ -418,6 +443,7 @@ const buildStudentReportCard = async (student, session, term) => {
     positionInfo: {
       override: positionOverride?.position ?? null,
       auto: positions.get(String(student._id)) ?? null,
+      cap: getPositionCap(settings),
     },
   });
 };
@@ -532,6 +558,7 @@ const loadClassReportCards = async (
       positionInfo: {
         override: positionOverrideByStudent.get(key) ?? null,
         auto: positions.get(key) ?? null,
+        cap: getPositionCap(settings),
       },
     });
   });
@@ -835,11 +862,12 @@ const setStudentPosition = async (studentId, body, user) => {
   const student = await findDocumentOrFail(Student, studentId, "Student");
   const { session, term } = await resolveSessionTerm(body);
 
-  const position = parsePosition(body.position);
+  const cap = getPositionCap(await settingService.getSettings());
+  const position = parsePosition(body.position, cap);
   if (position === undefined) {
     throw new ApiError(
       400,
-      `Position must be a whole number from 1 to ${POSITION_MAX}.`,
+      `Position must be a whole number from 1 to ${cap}.`,
     );
   }
 
@@ -858,7 +886,68 @@ const setStudentPosition = async (studentId, body, user) => {
   return card.position;
 };
 
+// PUT /report-cards/class/:schoolClassId/positions — admin bulk edit.
+// body: { positions: [{ student, position: number | null }], session?, term? }
+//   or  { reset: true, session?, term? } to drop every edited position in
+// the class so the automatic (capped) ones apply again.
+const setClassPositions = async (schoolClassId, body, user) => {
+  if (user.role !== "admin") {
+    throw new ApiError(403, "Only an admin can edit positions in bulk.");
+  }
+
+  const schoolClass = await findDocumentOrFail(SchoolClass, schoolClassId, "Class");
+  const { session, term } = await resolveSessionTerm(body);
+
+  const cap = getPositionCap(await settingService.getSettings());
+  const roster = await getClassRoster(schoolClass._id, session._id);
+  const rosterIds = new Set(roster.map((e) => String(e.student)));
+  const period = { session: session._id, term: term._id };
+
+  if (body.reset) {
+    const result = await ReportCardPosition.deleteMany({
+      ...period,
+      student: { $in: [...rosterIds] },
+    });
+    return { updated: result.deletedCount ?? 0 };
+  }
+
+  if (!Array.isArray(body.positions) || body.positions.length === 0) {
+    throw new ApiError(400, "No positions provided.");
+  }
+
+  const ops = [];
+  for (const item of body.positions) {
+    const studentId = String(item?.student ?? "");
+    if (!rosterIds.has(studentId)) {
+      throw new ApiError(400, "A student in the list is not in this class.");
+    }
+    const position = parsePosition(item.position, cap);
+    if (position === undefined) {
+      throw new ApiError(
+        400,
+        `Position must be a whole number from 1 to ${cap}.`,
+      );
+    }
+    const filter = { student: studentId, ...period };
+    ops.push(
+      position
+        ? {
+            updateOne: {
+              filter,
+              update: { $set: { position, updatedBy: user._id } },
+              upsert: true,
+            },
+          }
+        : { deleteOne: { filter } },
+    );
+  }
+
+  await ReportCardPosition.bulkWrite(ops);
+  return { updated: ops.length };
+};
+
 export default {
+  setClassPositions,
   setStudentPosition,
   setStudentComment,
   resolveSessionTerm,

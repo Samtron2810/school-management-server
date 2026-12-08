@@ -66,6 +66,14 @@ router.put(
   reportCardController.setStudentPosition,
 );
 
+// PUT /report-cards/class/:schoolClassId/positions — admin bulk edit.
+router.put(
+  "/class/:schoolClassId/positions",
+  protect,
+  authorize("admin"),
+  reportCardController.setClassPositions,
+);
+
 // POST /report-cards/class/:schoolClassId/download — zip of a whole class
 // (one term, or term: "all" for every term of the session). Staff only.
 router.post(

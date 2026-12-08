@@ -78,6 +78,10 @@ const updateSettings = async (data) => {
     settings.passingScore = Number(data.passingScore);
   }
 
+  if (data.positionCap !== undefined) {
+    settings.positionCap = Number(data.positionCap);
+  }
+
   for (const kind of ["teacher", "student", "parent"]) {
     const incoming = data.idFormats?.[kind];
     if (!incoming) continue;

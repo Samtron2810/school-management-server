@@ -163,6 +163,16 @@ const schoolSettingSchema = new Schema(
       max: 100,
     },
 
+    // Lowest class position allowed on report cards. Anyone ranked below it
+    // shows as this number (e.g. 12 -> 20th place is printed as 12).
+    positionCap: {
+      type: Number,
+      default: 12,
+      min: 1,
+      max: 1000,
+      validate: { validator: Number.isInteger, message: "Position cap must be a whole number." },
+    },
+
     // Global mark-entry columns, shared by every class and subject
     // school-wide. Only admin can rename or toggle these (see
     // setting.service.js#updateScoreComponents); teachers see them as

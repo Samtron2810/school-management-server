@@ -77,6 +77,17 @@ const setStudentPosition = asyncHandler(async (req, res) => {
     .json(new ApiResponse(200, "Position saved.", position));
 });
 
+const setClassPositions = asyncHandler(async (req, res) => {
+  const result = await reportCardService.setClassPositions(
+    req.params.schoolClassId,
+    req.body,
+    req.user,
+  );
+  return res
+    .status(200)
+    .json(new ApiResponse(200, "Positions saved.", result));
+});
+
 const downloadStudentReportCard = asyncHandler(async (req, res) => {
   await reportCardPdfService.streamStudentReportCardPdf(
     req.params.studentId,
@@ -110,6 +121,7 @@ const downloadBulkReportCards = asyncHandler(async (req, res) => {
 
 export default {
   setStudentPosition,
+  setClassPositions,
   setStudentComment,
   listClassReportCards,
   getStudentReportCard,

@@ -66,6 +66,11 @@ export const updateSettingsValidator = [
     .isFloat({ min: 0, max: 100 })
     .withMessage("Passing score must be between 0 and 100"),
 
+  body("positionCap")
+    .optional()
+    .isInt({ min: 1, max: 1000 })
+    .withMessage("Position cap must be a whole number from 1 to 1000"),
+
   body("idFormats.teacher.prefix").optional().trim(),
   body("idFormats.student.prefix").optional().trim(),
   body("idFormats.parent.prefix").optional().trim(),

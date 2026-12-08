@@ -13,7 +13,7 @@ const reportCardPositionSchema = new Schema(
       type: Number,
       required: true,
       min: 1,
-      max: 1000,
+      max: 1000, // the school-wide cap (settings) is applied on top of this
       validate: { validator: Number.isInteger, message: "Position must be a whole number." },
     },
 
