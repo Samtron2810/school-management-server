@@ -14,22 +14,19 @@ export const capPosition = (value, cap = DEFAULT_POSITION_CAP) =>
   value == null ? value : Math.min(value, cap);
 
 // Ranks entries [{ id, average }] from highest average to lowest. Students
-// with the same average share a position and the next one skips ahead
-// (1, 2, 2, 4), the usual school convention. Returns Map(id -> position).
+// with the same average share a position and the next average gets the very
+// next number (1, 1, 1, 2, 3), with no skipped positions. Anything past `cap`
+// is shown as `cap`. Returns Map(id -> position).
 export const rankByAverage = (entries, cap = DEFAULT_POSITION_CAP) => {
   const sorted = [...entries].sort((a, b) => b.average - a.average);
   const positions = new Map();
   let previousAverage = null;
-  let previousPosition = 0;
+  let rank = 0;
 
-  sorted.forEach((entry, index) => {
-    // Rank is tracked uncapped so ties/skips stay correct; only the stored
-    // value is capped.
-    const position =
-      entry.average === previousAverage ? previousPosition : index + 1;
-    positions.set(String(entry.id), capPosition(position, cap));
+  sorted.forEach((entry) => {
+    if (entry.average !== previousAverage) rank += 1;
+    positions.set(String(entry.id), capPosition(rank, cap));
     previousAverage = entry.average;
-    previousPosition = position;
   });
 
   return positions;
